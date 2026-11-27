@@ -11,6 +11,8 @@ Output, in ``{output_dir}/{model name}/``:
     torchscript/model.pt        TorchScript, raw logits (probabilities with --torchscript-sigmoid)
     onnx/model.onnx             ONNX FP32, probabilities, any batch size
     onnx/model_fp16.onnx        ONNX with weights stored as float16, computed in float32
+    onnx/model_int8.onnx        ONNX with weights stored as int8 (one scale per output channel),
+                                computed in float32; the smallest file
     tf/model.tflite             LiteRT FP32, probabilities, batch size fixed at --batch-size
     tf/model_fp16.tflite        LiteRT with float16 weights
     tf/model_int8.tflite        LiteRT with int8 weights (--experimental-mode only)
@@ -457,9 +459,13 @@ def export_checkpoint(model, source_checkpoint, label_ids, kept_ixs, output_dir,
     config = dict(source_checkpoint['model_config'])
     config['n_species'] = model.n_species
     checkpoint = {'model_config': config, 'model_state_dict': model.state_dict()}
-    for key in ('epoch', 'best_geoscore'):
+    for key in ('epoch', 'best_geoscore', 'score_curve'):
         if key in source_checkpoint:
             checkpoint[key] = source_checkpoint[key]
+    if getattr(model, 'score_floor', None) is not None and 'score_floor' in source_checkpoint:
+        checkpoint['score_floor'] = model.score_floor.tolist()  # in the exported (pruned) order
+    if getattr(model, 'score_cap', None) is not None and 'score_cap' in source_checkpoint:
+        checkpoint['score_cap'] = model.score_cap.tolist()  # in the exported (pruned) order
 
     vocab = source_checkpoint.get('species_vocab')
     old_names = None
@@ -538,8 +544,56 @@ def store_weights_as_fp16(onnx_model):
     return converted, kept
 
 
+def store_weights_as_int8(onnx_model):
+    """Store the large weight matrices of an ONNX model as int8, in place.
+
+    Each float32 matrix with at least FP16_MIN_ELEMENTS elements that only feeds MatMul or
+    Gemm as its second input is replaced by an int8 copy with one symmetric scale per output
+    channel and a DequantizeLinear back to float32. The graph still computes in float32, so
+    only weight rounding changes the result. Unlike ONNX Runtime's dynamic quantisation,
+    activations are not rounded to 8 bits; that rounding pushed some scores up at places far
+    from the training data. Returns ``(converted, kept)`` initializer counts.
+    """
+    from onnx import TensorProto, helper, numpy_helper
+    graph = onnx_model.graph
+    users = {}
+    for node in graph.node:
+        for k, name in enumerate(node.input):
+            users.setdefault(name, []).append((node, k))
+    converted, kept, nodes = 0, 0, []
+    for index in range(len(graph.initializer)):
+        initializer = graph.initializer[index]
+        if initializer.data_type != TensorProto.FLOAT:
+            continue
+        array = numpy_helper.to_array(initializer)
+        uses = users.get(initializer.name, [])
+        if (array.ndim != 2 or array.size < FP16_MIN_ELEMENTS or not uses
+                or not all(n.op_type in ('MatMul', 'Gemm') and k == 1 for n, k in uses)):
+            kept += 1
+            continue
+        trans_b = any(a.name == 'transB' and a.i for n, _ in uses if n.op_type == 'Gemm'
+                      for a in n.attribute)
+        axis = 0 if trans_b else 1  # output-channel axis of the weight matrix
+        scale = np.abs(array).max(axis=1 - axis) / 127.0
+        scale[scale == 0] = 1.0
+        quantised = np.clip(np.round(array / np.expand_dims(scale, 1 - axis)), -127, 127).astype(np.int8)
+        name = initializer.name
+        graph.initializer[index].CopyFrom(numpy_helper.from_array(quantised, f'{name}_int8'))
+        graph.initializer.extend([
+            numpy_helper.from_array(scale.astype(np.float32), f'{name}_scale'),
+            numpy_helper.from_array(np.zeros_like(scale, dtype=np.int8), f'{name}_zero'),
+        ])
+        nodes.append(helper.make_node('DequantizeLinear', [f'{name}_int8', f'{name}_scale', f'{name}_zero'],
+                                      [name], axis=axis, name=f'dequantize_int8_{converted}'))
+        converted += 1
+    nodes += list(graph.node)
+    del graph.node[:]
+    graph.node.extend(nodes)
+    return converted, kept
+
+
 def export_onnx(module, model, inputs, results, output_dir, precisions):
-    """Export ONNX FP32 and, from it, the FP16 model with float16 weights."""
+    """Export ONNX FP32 and, from it, the FP16 and INT8 models with float16 / int8 weights."""
     import onnx
     import onnxruntime as ort
 
@@ -573,6 +627,16 @@ def export_onnx(module, model, inputs, results, output_dir, precisions):
         onnx.save(fp32_model, fp32_path)
         print(f'ONNX model saved to {fp32_path}')
         validate('ONNX', fp32_path, 'fp32')
+    if 'int8' in precisions:
+        int8_model = copy.deepcopy(fp32_model)
+        int8_path = os.path.join(onnx_dir, 'model_int8.onnx')
+        converted, kept = store_weights_as_int8(int8_model)
+        onnx.checker.check_model(int8_model)
+        onnx.save(int8_model, int8_path)
+        print(f'ONNX INT8 model saved to {int8_path} '
+              f'({converted} weight matrices as int8, {kept} small tensors kept float32, '
+              f'{_size_mb(int8_path):.2f} MB)')
+        validate('ONNX INT8', int8_path, 'int8')
     if 'fp16' in precisions:
         fp16_path = os.path.join(onnx_dir, 'model_fp16.onnx')
         converted, kept = store_weights_as_fp16(fp32_model)
@@ -581,8 +645,6 @@ def export_onnx(module, model, inputs, results, output_dir, precisions):
         print(f'ONNX FP16 model saved to {fp16_path} '
               f'({converted} weight matrices as float16, {kept} small tensors kept float32)')
         validate('ONNX FP16', fp16_path, 'fp16')
-    if 'int8' in precisions and not {'fp32', 'fp16'} & set(precisions):
-        print('  ⚠️  Skipping ONNX — there is no INT8 ONNX export for the geomodel.')
 
 
 class _ErfGELU(torch.nn.Module):
@@ -929,11 +991,12 @@ def main():
     formats, precisions = set(args.formats), set(args.precisions)
     float_precision = bool({'fp32', 'fp16'} & precisions)
     if not ({'checkpoint', 'torchscript'} & formats
-            or ({'onnx', 'coreml'} & formats and float_precision)
+            or ('onnx' in formats)
+            or ('coreml' in formats and float_precision)
             or ('tflite' in formats and (float_precision or args.experimental_mode))
             or ('tf' in formats and 'fp32' in precisions)):
         sys.exit('Error: nothing to export; the selected formats have no model in the selected '
-                 'precisions (INT8 exists for LiteRT only, with --experimental-mode)')
+                 'precisions (INT8 exists for ONNX, and for LiteRT with --experimental-mode)')
     if os.path.commonpath([os.path.abspath(checkpoint_path), os.path.abspath(output_dir)]) == os.path.abspath(output_dir):
         sys.exit(f'Error: {checkpoint_path} is inside the export directory {output_dir}, whose model '
                  f'files this run replaces; copy the checkpoint elsewhere or choose another -o')

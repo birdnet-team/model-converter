@@ -234,6 +234,8 @@ A [GitHub Actions workflow](.github/workflows/conversion-tests.yml) converts the
 
 The [BirdNET+ Geomodel](https://github.com/birdnet-team/geomodel) predicts which species occur at a place in a given week of the year, typically to filter the audio model's detections by location and season. `convert_geomodel.py` converts a geomodel checkpoint; the default is `models/03_BirdNET+_Geomodel_V3.0.5_Global_14K`. V3.0.5 has the trained weights of the geomodel V3.0.4 release, with the classes reduced to those in the BirdNET taxonomy and labelled with BirdNET IDs.
 
+`models/04_BirdNET+_Geomodel_V4.0_Global_17K` is the V4.0 geomodel: 16,960 classes from taxonomy v0.5, all with BirdNET IDs, including humans and domestic animals. It is trained on encounter rates (the share of checklists that report a species); the checkpoint carries the score curve that turns rates into scores, a minimum score for humans (0.30) and domestic animals (0.25), and a maximum score of 0.5 for domestic animals, and every export applies them. Convert it with `python convert_geomodel.py -m 04_BirdNET+_Geomodel_V4.0_Global_17K --no-class-pruning`.
+
 ```bash
 python convert_geomodel.py                     # default geomodel, all formats, FP32 and FP16
 python convert_geomodel.py -f onnx -p fp16     # ONNX FP16 only
@@ -247,17 +249,18 @@ Every model takes one float32 tensor `[batch, 3]` with the columns latitude (deg
 |---|---|---|---|
 | PyTorch checkpoint | `checkpoint/model.pt`, `model_labels.txt` | — | — |
 | TorchScript | `torchscript/model.pt` | raw logits ¹ | any |
-| ONNX | `onnx/model.onnx`, `model_fp16.onnx` | probabilities | any |
+| ONNX | `onnx/model.onnx`, `model_fp16.onnx`, `model_int8.onnx` ³ | probabilities | any |
 | LiteRT (TFLite) | `tf/model.tflite`, `model_fp16.tflite`, `model_int8.tflite` ² | probabilities | fixed (`--batch-size`) |
 | TF SavedModel | `tf/` | probabilities | fixed (`--batch-size`) |
 | Core ML | `coreml/model.mlpackage`, `model_fp16.mlpackage` | probabilities | fixed (`--batch-size`) |
 
 ¹ As in the geomodel releases, so that existing loaders keep working; apply a sigmoid, or export with `--torchscript-sigmoid`.  
-² Only with `--experimental-mode`.
+² Only with `--experimental-mode`.  
+³ Weights stored as int8 (one scale per output channel) and computed in float32: the smallest file (about one byte per parameter), with scores within about 0.2 of FP32. Unlike ONNX Runtime's dynamic quantisation, intermediate values are not rounded to 8 bits.
 
 The checkpoint in `checkpoint/` holds the exported classes with weights, model configuration and species vocabulary. It loads with `load_checkpoint` in the model directory's `model.py` and with the geomodel repository's `convert.py` and `predict.py`.
 
-Compared with the V3.0.4 release files, the FP16 models are more accurate, the LiteRT models use built-in operators only (no Flex delegate), LiteRT and the SavedModel have a fixed batch size, Core ML is new, and there is no INT8 file by default.
+Compared with the V3.0.4 release files, the FP16 models are more accurate, the LiteRT models use built-in operators only (no Flex delegate), LiteRT and the SavedModel have a fixed batch size, Core ML is new, and the INT8 file is ONNX (`model_int8.onnx`); LiteRT INT8 needs `--experimental-mode`.
 
 Largest difference in output probability to the original PyTorch model, over 3000 random locations and weeks:
 

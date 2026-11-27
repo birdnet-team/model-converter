@@ -382,7 +382,8 @@ def main():
             record(False)
 
     for name, file_name, precision in (('ONNX', 'model.onnx', 'fp32'),
-                                       ('ONNX_fp16', 'model_fp16.onnx', 'fp16')):
+                                       ('ONNX_fp16', 'model_fp16.onnx', 'fp16'),
+                                       ('ONNX_int8', 'model_int8.onnx', 'int8')):
         path = os.path.join(export_dir, 'onnx', file_name)
         if not os.path.isfile(path):
             continue

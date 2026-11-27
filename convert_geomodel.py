@@ -462,6 +462,13 @@ def export_checkpoint(model, source_checkpoint, label_ids, kept_ixs, output_dir,
     for key in ('epoch', 'best_geoscore', 'score_curve'):
         if key in source_checkpoint:
             checkpoint[key] = source_checkpoint[key]
+    if getattr(model, 'score_f0', None) is not None and checkpoint.get('score_curve'):
+        # per-species anchors in the exported (pruned) order
+        checkpoint['score_curve'] = dict(checkpoint['score_curve'], f0_species=model.score_f0.tolist())
+    for key in ('codes', 'taxon_groups'):  # per-species lists of geomodel releases
+        values = source_checkpoint.get(key)
+        if values is not None and len(values) == source_checkpoint['model_config']['n_species']:
+            checkpoint[key] = [values[i] for i in kept_ixs]
     if getattr(model, 'score_floor', None) is not None and 'score_floor' in source_checkpoint:
         checkpoint['score_floor'] = model.score_floor.tolist()  # in the exported (pruned) order
     if getattr(model, 'score_cap', None) is not None and 'score_cap' in source_checkpoint:

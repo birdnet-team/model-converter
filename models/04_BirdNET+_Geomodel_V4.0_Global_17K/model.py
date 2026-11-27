@@ -736,6 +736,8 @@ class ExportWrapper(nn.Module):
       - score curve: the network's sigmoid output is a rate r (share of checklists that
         report the species); the score is
         ``logit(score) = logit(anchor) + steepness * (log10 r - log10 f0)``.
+        A curve may carry ``f0_species``, one anchor rate per species (e.g. a lower one
+        for non-birds); ``load_checkpoint`` keeps it as ``model.score_f0``.
       - score floor: a minimum score per species (humans and domestic animals, which occur
         almost everywhere); 0 means none.
       - score cap: a maximum score per species (domestic animals pass everywhere but
@@ -749,12 +751,25 @@ class ExportWrapper(nn.Module):
         self.model = model
         self.apply_sigmoid = apply_sigmoid
         curve = getattr(model, 'score_curve', None)
+        f0 = getattr(model, 'score_f0', None)
+        offset_species = None
         if curve:
             self.curve_gain = float(curve['steepness']) / math.log(10.0)
             self.curve_offset = (math.log(curve['anchor'] / (1.0 - curve['anchor']))
                                  - float(curve['steepness']) * math.log10(curve['f0']))
+            if f0 is not None:
+                if f0.numel() != model.n_species:
+                    raise ValueError(f'score curve has {f0.numel()} per-species anchors for '
+                                     f'{model.n_species} outputs')
+                offset = (math.log(curve['anchor'] / (1.0 - curve['anchor']))
+                          - float(curve['steepness']) * torch.log10(f0.double()))
+                offset_species = offset.float()
         else:
             self.curve_gain = None
+        if offset_species is not None:
+            self.register_buffer('curve_offset_species', offset_species)
+        else:
+            self.curve_offset_species = None
         floor = getattr(model, 'score_floor', None)
         if floor is not None and bool((floor > 0).any()):
             floor = floor.float().clamp(0.0, 0.999)
@@ -774,7 +789,8 @@ class ExportWrapper(nn.Module):
         logits = self.model(x[:, 0], x[:, 1], x[:, 2], return_env=False)['species_logits']
         if self.curve_gain is not None:
             # log(sigmoid(z)) = -softplus(-z), stable for any z
-            logits = self.curve_offset - self.curve_gain * nn.functional.softplus(-logits)
+            offset = self.curve_offset if self.curve_offset_species is None else self.curve_offset_species
+            logits = offset - self.curve_gain * nn.functional.softplus(-logits)
         if self.floor_logit is not None:
             logits = torch.maximum(logits, self.floor_logit)
         if self.cap_logit is not None:
@@ -807,7 +823,14 @@ def load_checkpoint(path: str) -> Tuple[BirdNETGeoModel, dict]:
     model.load_state_dict(checkpoint['model_state_dict'])
     model.eval()
     # Score curve, floors and caps travel with the model (see ExportWrapper) and through pruning
-    model.score_curve = checkpoint.get('score_curve')
+    curve = checkpoint.get('score_curve')
+    model.score_curve = dict(curve) if curve else curve
+    model.score_f0 = None
+    if curve and curve.get('f0_species') is not None:
+        model.score_f0 = torch.as_tensor(curve['f0_species'], dtype=torch.float64)
+        if model.score_f0.numel() != model.n_species:
+            raise ValueError(f'{path}: score curve has {model.score_f0.numel()} per-species anchors '
+                             f'for {model.n_species} outputs')
     floor = checkpoint.get('score_floor')
     model.score_floor = (torch.as_tensor(floor, dtype=torch.float32) if floor is not None
                          else torch.zeros(model.n_species))
@@ -838,3 +861,5 @@ def prune_species(model: BirdNETGeoModel, keep: Sequence[int]) -> None:
         model.score_floor = model.score_floor.index_select(0, index).clone()
     if getattr(model, 'score_cap', None) is not None:
         model.score_cap = model.score_cap.index_select(0, index).clone()
+    if getattr(model, 'score_f0', None) is not None:
+        model.score_f0 = model.score_f0.index_select(0, index).clone()

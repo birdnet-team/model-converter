@@ -130,6 +130,8 @@ The export directory gets one label file, with one row per model output:
 
 A `label_overrides.csv` in the model directory replaces taxonomy names in `labels.csv`, keyed by `ix` and `birdnet_id`. The default model uses it to name the 16 sound classes.
 
+The `geomodel_ids` column of `labels.csv` lists the geomodel outputs that apply to a class, separated by `;`. For most classes it is the class's own `birdnet_id`. A class trained on a species that the taxonomy splits covers more than one: the default model's Marsh Wren class has the id of the Eastern Marsh Wren and no class for the Western Marsh Wren, so its `geomodel_ids` are `BN02318;BN02317`. To filter a detection by location, use the highest geomodel score among these ids. The extra ids come from `geomodel_ids.csv` in the model directory (`birdnet_id`, `also_covers`); the default model lists 15 such classes.
+
 ### Head Weights
 
 The model has three classifier heads whose logits are combined as a weighted sum before the sigmoid:
@@ -281,7 +283,7 @@ The Core ML models are ML Programs for iOS 16 / macOS 13 and later (input `input
 
 ### Geomodel labels
 
-The export directory gets `labels.csv`, with the same columns as the audio model's `labels.csv`, and `labels.txt` in the geomodel's own format (`id<TAB>scientific name<TAB>common name`) with the BirdNET ID as the id. The audio model and the geomodel cover different sets of classes; match rows by `birdnet_id`.
+The export directory gets `labels.csv`, with the same columns as the audio model's `labels.csv`, and `labels.txt` in the geomodel's own format (`id<TAB>scientific name<TAB>common name`) with the BirdNET ID as the id. The audio model and the geomodel cover different sets of classes; match an audio class to geomodel rows by the `geomodel_ids` column of the audio model's `labels.csv`.
 
 Which outputs are exported comes from a class pruning sheet, as for the audio model. The sheet belongs to one checkpoint: the converter stops if the sheet and the checkpoint's species vocabulary name different classes.
 

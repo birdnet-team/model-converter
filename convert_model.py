@@ -48,6 +48,9 @@ SOURCE_LABELS_FILE = 'labels.xlsx'
 # Optional file in the model directory with names that replace taxonomy names in labels.csv
 LABEL_OVERRIDES_FILE = 'label_overrides.csv'
 LABEL_OVERRIDE_KEYS = ('ix', 'birdnet_id')
+# Optional file in the model directory: classes trained on a species that the taxonomy splits,
+# with the BirdNET IDs of the split species the class also covers
+GEOMODEL_IDS_FILE = 'geomodel_ids.csv'
 
 # BirdNET taxonomy used to write labels.csv for kept classes that have a birdnet_id
 DEFAULT_TAXONOMY_FILE = os.path.join(
@@ -1833,6 +1836,41 @@ def apply_label_overrides(labels, source_ixs, path):
     return labels
 
 
+def add_geomodel_ids(labels, path):
+    """Return labels with a geomodel_ids column: the geomodel outputs that apply to each class.
+
+    A class covers its own birdnet_id. The CSV at path (birdnet_id, also_covers) lists classes
+    that were trained on a species the taxonomy splits: also_covers holds the BirdNET IDs of
+    the split species, separated by ';'. Rows of classes that are not exported are skipped.
+    Exits if an id is malformed or a listed split species is an exported class itself.
+    """
+    import pandas as pd
+    labels = labels.copy()
+    own = labels['birdnet_id'].astype(str)
+    covers = {}
+    if path and os.path.isfile(path):
+        table = pd.read_csv(path, dtype=str, keep_default_na=False)
+        missing = [c for c in ('birdnet_id', 'also_covers') if c not in table.columns]
+        if missing:
+            sys.exit(f'Error: {path} is missing column(s): {", ".join(missing)}')
+        exported = set(own)
+        for birdnet_id, also in zip(table['birdnet_id'].str.strip(), table['also_covers']):
+            ids = [i.strip() for i in also.split(';') if i.strip()]
+            bad = [i for i in [birdnet_id] + ids if not re.fullmatch(r'BN\d+', i)]
+            if bad or not ids:
+                sys.exit(f'Error: {path} has a row without valid BirdNET IDs: {birdnet_id!r}, {also!r}')
+            if birdnet_id not in exported:
+                continue
+            classes = [i for i in ids if i in exported]
+            if classes:
+                sys.exit(f'Error: {path} lets {birdnet_id} cover {", ".join(classes)}, '
+                         'which the model has a class for')
+            covers[birdnet_id] = ';'.join([birdnet_id] + ids)
+        print(f'Geomodel ids from {path}: {len(covers)} class(es) cover more than one species')
+    labels.insert(labels.columns.get_loc('birdnet_id') + 1, 'geomodel_ids', own.map(lambda i: covers.get(i, i)))
+    return labels
+
+
 def find_source_labels(model_dir, n_classes):
     """Return the path of the model's labels.xlsx, or None if the model has none.
 
@@ -2114,6 +2152,8 @@ def main():
         label_overrides = None
     if label_overrides:
         taxonomy_labels = apply_label_overrides(taxonomy_labels, classIxsSelection, label_overrides)
+    if taxonomy_labels is not None:
+        taxonomy_labels = add_geomodel_ids(taxonomy_labels, os.path.join(modelDir, GEOMODEL_IDS_FILE))
     # Unpruned exports keep every original output, so the model's own labels.xlsx fits as is
     source_labels = (find_source_labels(modelDir, model_module.nClasses)
                      if not classIxsSelection else None)

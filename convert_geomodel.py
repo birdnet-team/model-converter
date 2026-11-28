@@ -8,7 +8,7 @@ Output, in ``{output_dir}/{model name}/``:
 
     checkpoint/model.pt         PyTorch checkpoint with the exported classes (weights only),
                                 with model_labels.txt next to it
-    torchscript/model.pt        TorchScript, raw logits (probabilities with --torchscript-sigmoid)
+    torchscript/model.pt        TorchScript, probabilities (raw logits with --torchscript-logits)
     onnx/model.onnx             ONNX FP32, probabilities, any batch size
     onnx/model_fp16.onnx        ONNX with weights stored as float16, computed in float32
     onnx/model_int8.onnx        ONNX with weights stored as int8 (one scale per output channel),
@@ -921,9 +921,11 @@ def _build_parser():
                         metavar='PREC', help=f'Precision variant(s). Choose from: {", ".join(ALL_PRECISIONS)}')
     parser.add_argument('--batch-size', type=int, default=1,
                         help='Batch size baked into the LiteRT, SavedModel and Core ML models')
-    parser.add_argument('--torchscript-sigmoid', action='store_true',
-                        help='Make the TorchScript model return probabilities like the other '
-                             'formats. By default it returns raw logits, as in the geomodel releases.')
+    parser.add_argument('--torchscript-logits', action='store_true',
+                        help='Make the TorchScript model return raw logits instead of probabilities '
+                             '(V3 geomodel releases did).')
+    # Probabilities are the default; the old flag is accepted and has no effect.
+    parser.add_argument('--torchscript-sigmoid', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--class-pruning', default=None, metavar='XLSX',
                         help='Excel file of class labels. Rows with selected=1 are kept, using the ix '
                              f'column. If omitted, {DEFAULT_CLASS_PRUNING_FILE} in the model directory '
@@ -1100,7 +1102,7 @@ def main():
             output = module.ExportWrapper(reloaded).eval()(torch.from_numpy(inputs)).numpy()
         results.check('Checkpoint', path, output, 'fp32')
     if 'torchscript' in formats:
-        export_torchscript(module, model, inputs, results, output_dir, args.torchscript_sigmoid)
+        export_torchscript(module, model, inputs, results, output_dir, not args.torchscript_logits)
     if 'onnx' in formats:
         export_onnx(module, model, inputs, results, output_dir, precisions)
     if 'tflite' in formats or 'tf' in formats:

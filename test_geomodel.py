@@ -2,8 +2,8 @@
 Compare the converted BirdNET+ Geomodel files against the TorchScript model.
 
 Every model takes float32 [batch, 3] = latitude (degrees), longitude (degrees), week (1-48)
-and returns one value per class. The TorchScript model is the reference; it returns raw
-logits unless it was exported with --torchscript-sigmoid, and this script applies the
+and returns one value per class. The TorchScript model is the reference; it returns
+probabilities unless it was exported with --torchscript-logits, and this script applies the
 sigmoid itself when it sees values outside [0, 1].
 
 Checked for every file found in the export directory:

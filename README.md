@@ -248,13 +248,13 @@ Every model takes one float32 tensor `[batch, 3]` with the columns latitude (deg
 | Format | Output in `export/<model name>/` | Returns | Batch size |
 |---|---|---|---|
 | PyTorch checkpoint | `checkpoint/model.pt`, `model_labels.txt` | — | — |
-| TorchScript | `torchscript/model.pt` | raw logits ¹ | any |
+| TorchScript | `torchscript/model.pt` | probabilities ¹ | any |
 | ONNX | `onnx/model.onnx`, `model_fp16.onnx`, `model_int8.onnx` ³ | probabilities | any |
 | LiteRT (TFLite) | `tf/model.tflite`, `model_fp16.tflite`, `model_int8.tflite` ² | probabilities | fixed (`--batch-size`) |
 | TF SavedModel | `tf/` | probabilities | fixed (`--batch-size`) |
 | Core ML | `coreml/model.mlpackage`, `model_fp16.mlpackage` | probabilities | fixed (`--batch-size`) |
 
-¹ As in the geomodel releases, so that existing loaders keep working; apply a sigmoid, or export with `--torchscript-sigmoid`.  
+¹ Like every format, a complete model: no sigmoid or other step to add. `--torchscript-logits` returns raw logits instead, as the V3 geomodel releases did.  
 ² Only with `--experimental-mode`.  
 ³ Weights stored as int8 (one scale per output channel) and computed in float32: the smallest file (about one byte per parameter), with scores within about 0.2 of FP32. Unlike ONNX Runtime's dynamic quantisation, intermediate values are not rounded to 8 bits.
 

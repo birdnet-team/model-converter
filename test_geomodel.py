@@ -273,19 +273,21 @@ def check_labels(export_dir, n_classes):
 def check_checkpoint_labels(export_dir, checkpoint_path):
     """Check the label files against the exported checkpoint's vocabulary; return errors."""
     errors = []
-    vocab = (torch.load(checkpoint_path, map_location='cpu', weights_only=True)
-             .get('species_vocab') or {}).get('idx_to_species')
+    checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=True)
+    vocab = (checkpoint.get('species_vocab') or {}).get('idx_to_species')
     if not vocab:
         return errors
     names = [str(vocab[i]) for i in range(len(vocab))]
+    # A checkpoint with merged outputs lists the species merged into them after the outputs
+    n_outputs = checkpoint.get('n_outputs') or len(names)
 
     def first_column(path):
         with open(path, encoding='utf-8') as f:
             return [line.rstrip('\n').split('\t')[0] for line in f if line.strip()]
 
-    for path in (os.path.join(export_dir, 'labels.txt'),
-                 os.path.join(os.path.dirname(checkpoint_path), 'model_labels.txt')):
-        if os.path.isfile(path) and first_column(path) != names:
+    for path, expected in ((os.path.join(export_dir, 'labels.txt'), names[:n_outputs]),
+                           (os.path.join(os.path.dirname(checkpoint_path), 'model_labels.txt'), names)):
+        if os.path.isfile(path) and first_column(path) != expected:
             errors.append(f'{os.path.relpath(path, export_dir)} does not list the classes of the '
                           f'checkpoint vocabulary in the same order')
     return errors

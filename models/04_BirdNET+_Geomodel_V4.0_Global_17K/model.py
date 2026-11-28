@@ -744,6 +744,9 @@ class ExportWrapper(nn.Module):
         should not top the list); 1 means none.
 
     All are applied in logit space, so the TorchScript logits carry them too.
+
+    A model prepared with ``merge_outputs`` returns its first ``model.n_outputs`` species;
+    some of them take the highest score of themselves and of species behind that range.
     """
 
     def __init__(self, model: nn.Module, apply_sigmoid: bool = True):
@@ -784,6 +787,11 @@ class ExportWrapper(nn.Module):
                 cap < 1, torch.logit(cap.clamp(1e-6, 0.999)), torch.full_like(cap, 1e4)))
         else:
             self.cap_logit = None
+        self.n_outputs = getattr(model, 'n_outputs', None)
+        self.n_also = 0
+        for index in getattr(model, 'score_also', None) or []:
+            self.register_buffer(f'also_{self.n_also}', index.clone())
+            self.n_also += 1
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         logits = self.model(x[:, 0], x[:, 1], x[:, 2], return_env=False)['species_logits']
@@ -795,6 +803,11 @@ class ExportWrapper(nn.Module):
             logits = torch.maximum(logits, self.floor_logit)
         if self.cap_logit is not None:
             logits = torch.minimum(logits, self.cap_logit)
+        if self.n_outputs is not None:
+            every = logits
+            logits = every[:, :self.n_outputs]
+            for k in range(self.n_also):
+                logits = torch.maximum(logits, every.index_select(1, getattr(self, f'also_{k}')))
         if self.apply_sigmoid:
             return torch.sigmoid(logits)
         return logits
@@ -837,7 +850,29 @@ def load_checkpoint(path: str) -> Tuple[BirdNETGeoModel, dict]:
     cap = checkpoint.get('score_cap')
     model.score_cap = (torch.as_tensor(cap, dtype=torch.float32) if cap is not None
                        else torch.ones(model.n_species))
+    if checkpoint.get('also_covers'):
+        merge_outputs(model, checkpoint['n_outputs'], checkpoint['also_covers'])
     return model, checkpoint
+
+
+# The converter passes classes that cover several species only to models that define this
+def merge_outputs(model: BirdNETGeoModel, n_outputs: int, also_covers: dict) -> None:
+    """Make the exported model return its first ``n_outputs`` species, some of them merged.
+
+    ``also_covers`` maps the index of an output to the indices (``>= n_outputs``) of species
+    whose score it also takes: the output is the highest of them. Used for a class of the
+    audio model that was trained on a species the taxonomy splits.
+    """
+    depth = max(len(v) for v in also_covers.values())
+    model.n_outputs = int(n_outputs)
+    model.also_covers = {int(k): [int(i) for i in v] for k, v in also_covers.items()}
+    model.score_also = []
+    for k in range(depth):
+        index = torch.arange(n_outputs, dtype=torch.long)
+        for target, sources in model.also_covers.items():
+            if k < len(sources):
+                index[target] = sources[k]
+        model.score_also.append(index)
 
 
 def species_output_layers(model: BirdNETGeoModel) -> Sequence[nn.Linear]:

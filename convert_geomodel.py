@@ -39,6 +39,7 @@ import copy
 import importlib.util
 import math
 import os
+import re
 import shutil
 import sys
 
@@ -51,6 +52,7 @@ from convert_model import (
     DEFAULT_CLASS_PRUNING_FILE,
     DEFAULT_OUTPUT_DIR,
     DEFAULT_TAXONOMY_FILE,
+    GEOMODEL_IDS_FILE,
     _list_models,
     _resave_saved_model_static,
     build_taxonomy_labels,
@@ -61,6 +63,8 @@ from convert_model import (
 
 DEFAULT_MODEL_NAME = '03_BirdNET+_Geomodel_V3.0.5_Global_14K'
 DEFAULT_CHECKPOINT_FILE = 'checkpoint.pt'
+# The audio model whose classes a geomodel without a class pruning sheet is exported for
+DEFAULT_AUDIO_MODEL = '02_BirdNET+_V3.0_Global_12K'
 
 ALL_FORMATS = ['checkpoint', 'torchscript', 'onnx', 'tflite', 'tf', 'coreml']
 ALL_PRECISIONS = ['fp32', 'fp16', 'int8']
@@ -335,6 +339,52 @@ def taxonomy_labels_for_ids(ids, taxonomy_path):
     return build_taxonomy_labels(pd.DataFrame({'birdnet_id': list(ids)}), taxonomy_path)
 
 
+def audio_model_classes(audio_dir, names):
+    """Select the geomodel outputs that an audio model has classes for.
+
+    names are the BirdNET IDs of the geomodel's outputs. Returns (kept, extra, also_covers):
+    kept are the outputs whose ID is a selected class of the audio model's pruning sheet;
+    extra are outputs of species that such a class also covers according to the audio
+    model's geomodel_ids.csv (birdnet_id, also_covers separated by ';'); also_covers maps a
+    position in kept to positions in kept + extra. A species the audio model has a class for
+    is never covered by another class.
+    """
+    import pandas as pd
+    sheet = os.path.join(audio_dir, DEFAULT_CLASS_PRUNING_FILE)
+    labels = read_pruned_labels(sheet)
+    if 'birdnet_id' not in labels.columns:
+        sys.exit(f'Error: {sheet} has no birdnet_id column')
+    audio_ids = set(labels['birdnet_id'].dropna().astype(str).str.strip())
+    kept = [i for i, name in enumerate(names) if name in audio_ids]
+    position = {names[i]: k for k, i in enumerate(kept)}
+    index = {name: i for i, name in enumerate(names)}
+    extra, also_covers = [], {}
+    path = os.path.join(audio_dir, GEOMODEL_IDS_FILE)
+    if os.path.isfile(path):
+        table = pd.read_csv(path, dtype=str, keep_default_na=False)
+        missing = [c for c in ('birdnet_id', 'also_covers') if c not in table.columns]
+        if missing:
+            sys.exit(f'Error: {path} is missing column(s): {", ".join(missing)}')
+        for birdnet_id, also in zip(table['birdnet_id'].str.strip(), table['also_covers']):
+            ids = [i.strip() for i in also.split(';') if i.strip()]
+            if not ids or birdnet_id not in audio_ids:
+                sys.exit(f'Error: {path}: {birdnet_id!r} is not a selected class of {sheet} '
+                         'or covers nothing')
+            classes = [i for i in ids if i in audio_ids]
+            if classes:
+                sys.exit(f'Error: {path} lets {birdnet_id} cover {", ".join(classes)}, '
+                         'which the audio model has a class for')
+            sources = [i for i in ids if i in index]
+            if birdnet_id not in position or not sources:
+                continue
+            for source in sources:
+                if index[source] in extra:
+                    sys.exit(f'Error: {path} lists {source} for more than one class')
+                extra.append(index[source])
+            also_covers[position[birdnet_id]] = [len(kept) + extra.index(index[s]) for s in sources]
+    return kept, extra, also_covers
+
+
 def clear_model_files(output_dir):
     """Delete the model files of an earlier run from the export directory.
 
@@ -449,6 +499,10 @@ def run_tflite(path, inputs):
 def export_checkpoint(model, source_checkpoint, label_ids, kept_ixs, output_dir, plain_labels=None):
     """Write the exported classes as a weights-only geomodel checkpoint.
 
+    For a model with merged outputs, ``label_ids``, ``kept_ixs`` and ``plain_labels`` list the
+    outputs followed by the species merged into them, and the checkpoint stores ``n_outputs``
+    and ``also_covers`` for ``load_checkpoint``.
+
     The result loads with ``load_checkpoint`` and with the geomodel repository's own
     scripts. Optimizer, scheduler and training history are left out. The species
     vocabulary is rewritten to the exported order; its names are ``label_ids`` when given.
@@ -469,6 +523,9 @@ def export_checkpoint(model, source_checkpoint, label_ids, kept_ixs, output_dir,
         values = source_checkpoint.get(key)
         if values is not None and len(values) == source_checkpoint['model_config']['n_species']:
             checkpoint[key] = [values[i] for i in kept_ixs]
+    if getattr(model, 'also_covers', None):
+        checkpoint['n_outputs'] = model.n_outputs
+        checkpoint['also_covers'] = model.also_covers
     if getattr(model, 'score_floor', None) is not None and 'score_floor' in source_checkpoint:
         checkpoint['score_floor'] = model.score_floor.tolist()  # in the exported (pruned) order
     if getattr(model, 'score_cap', None) is not None and 'score_cap' in source_checkpoint:
@@ -490,7 +547,8 @@ def export_checkpoint(model, source_checkpoint, label_ids, kept_ixs, output_dir,
             new_vocab['ocean_species'] = [new for old, new in zip(old_names, names) if old in ocean]
         checkpoint['species_vocab'] = new_vocab
     torch.save(checkpoint, path)
-    print(f'Checkpoint saved to {path} ({_size_mb(path):.1f} MB, {model.n_species} classes)')
+    print(f'Checkpoint saved to {path} ({_size_mb(path):.1f} MB, '
+          f'{getattr(model, "n_outputs", None) or model.n_species} classes)')
     if plain_labels is not None:
         # The geomodel scripts look for <checkpoint name>_labels.txt next to the checkpoint
         with open(os.path.join(os.path.dirname(path), 'model_labels.txt'), 'w', encoding='utf-8') as f:
@@ -880,7 +938,8 @@ def export_coreml(module, model, inputs, results, output_dir, precisions, batch_
         mlmodel.input_description[INPUT_NAME] = (
             f'float32 [{batch_size}, 3]: latitude (degrees), longitude (degrees), week (1-48)')
         mlmodel.output_description[OUTPUT_NAME] = 'Per-class probabilities (see labels file)'
-        mlmodel.user_defined_metadata.update({'n_species': str(model.n_species)})
+        mlmodel.user_defined_metadata.update(
+            {'n_species': str(getattr(model, 'n_outputs', None) or model.n_species)})
         path = os.path.join(coreml_dir, file_name)
         mlmodel.save(path)
         print(f'{name} model saved to {path}')
@@ -932,6 +991,10 @@ def _build_parser():
                              'is used when --checkpoint is not given.')
     parser.add_argument('--no-class-pruning', action='store_true',
                         help='Export every class of the checkpoint.')
+    parser.add_argument('--audio-model', default=DEFAULT_AUDIO_MODEL, metavar='NAME',
+                        help='Audio model directory (a name in models/ or a path). Without a class '
+                             'pruning sheet, a geomodel whose outputs are BirdNET IDs is exported '
+                             'with the classes of this audio model.')
     parser.add_argument('--taxonomy', default=DEFAULT_TAXONOMY_FILE, metavar='CSV',
                         help='BirdNET taxonomy used to write labels.csv and for --map-labels')
     parser.add_argument('--map-labels', default=None, metavar='LABELS_TXT',
@@ -1019,6 +1082,17 @@ def main():
             and os.path.isfile(default_sheet)):
         class_pruning = default_sheet
 
+    # Without a sheet, a geomodel with BirdNET IDs is exported for the audio model's classes
+    extra_ixs, also_covers, audio_dir = [], {}, None
+    vocab_names = (checkpoint.get('species_vocab') or {}).get('idx_to_species')
+    if not class_pruning and not args.no_class_pruning and vocab_names:
+        all_names = [str(vocab_names[i]) for i in range(n_source)]
+        if all(re.fullmatch(r'BN\d+', name) for name in all_names):
+            audio_dir = resolve_model_dir(args.audio_model)
+            audio_kept, extra_ixs, also_covers = audio_model_classes(audio_dir, all_names)
+            if not hasattr(module, 'merge_outputs'):
+                extra_ixs, also_covers = [], {}
+
     # Build and check every label table before anything is written
     taxonomy_labels, plain_labels, label_ids = None, None, None
     if class_pruning:
@@ -1036,11 +1110,11 @@ def main():
         else:
             print(f'⚠️  {class_pruning} has no birdnet_id column; labels.csv is not written')
     else:
-        kept_ixs = list(range(n_source))
+        kept_ixs = audio_kept if audio_dir else list(range(n_source))
     if plain_labels is None:
         # No sheet with BirdNET IDs: the checkpoint's vocabulary names the outputs, and a
         # labels.txt next to the checkpoint adds scientific and common names
-        sidecar = None if class_pruning else find_sidecar_labels(checkpoint_path)
+        sidecar = None if class_pruning or audio_dir else find_sidecar_labels(checkpoint_path)
         vocab = checkpoint.get('species_vocab') or {}
         names = ([str(vocab['idx_to_species'][i]) for i in kept_ixs]
                  if 'idx_to_species' in vocab else None)
@@ -1068,11 +1142,17 @@ def main():
     if kept_ixs != list(range(n_source)):
         with torch.no_grad():
             unpruned = module.ExportWrapper(model).eval()(torch.from_numpy(inputs)).numpy()
-        module.prune_species(model, kept_ixs)
+        module.prune_species(model, kept_ixs + extra_ixs)
+        expected = unpruned[:, kept_ixs]
+        if also_covers:
+            module.merge_outputs(model, len(kept_ixs), also_covers)
+            every = unpruned[:, kept_ixs + extra_ixs]
+            for target, sources in also_covers.items():
+                expected[:, target] = every[:, [target] + sources].max(1)
         with torch.no_grad():
             pruned = module.ExportWrapper(model).eval()(torch.from_numpy(inputs)).numpy()
         if pruned.shape != (len(inputs), len(kept_ixs)) or not np.allclose(
-                pruned, unpruned[:, kept_ixs], rtol=0, atol=1e-6):
+                pruned, expected, rtol=0, atol=1e-6):
             sys.exit('Error: the pruned model does not return the selected outputs of the '
                      'checkpoint; prune_species in the model definition does not fit this model')
 
@@ -1086,8 +1166,11 @@ def main():
     print(f'Output format(s):   {", ".join(sorted(formats))}')
     print(f'Precision(s):       {", ".join(sorted(precisions))}')
     print(f'Batch size:         {args.batch_size} (LiteRT, SavedModel and Core ML)')
-    print(f'Classes:            {model.n_species} of {n_source}'
-          + (f' selected in {class_pruning}' if class_pruning else ' (class pruning disabled)'))
+    print(f'Classes:            {len(kept_ixs)} of {n_source}'
+          + (f' selected in {class_pruning}' if class_pruning
+             else f' with a class in {os.path.basename(audio_dir)}; {len(also_covers)} of them '
+                  f'also cover {len(extra_ixs)} split species' if audio_dir
+             else ' (class pruning disabled)'))
     print(f'Experimental mode:  {"enabled" if args.experimental_mode else "disabled"}')
     print()
 
@@ -1096,7 +1179,10 @@ def main():
     results = Results(reference)
 
     if 'checkpoint' in formats:
-        path = export_checkpoint(model, checkpoint, label_ids, kept_ixs, output_dir, plain_labels)
+        merged = [str(vocab_names[i]) for i in extra_ixs]
+        path = export_checkpoint(model, checkpoint, None if label_ids is None else list(label_ids) + merged,
+                                 kept_ixs + extra_ixs, output_dir,
+                                 None if plain_labels is None else list(plain_labels) + [(name,) for name in merged])
         reloaded, _ = module.load_checkpoint(path)
         with torch.no_grad():
             output = module.ExportWrapper(reloaded).eval()(torch.from_numpy(inputs)).numpy()

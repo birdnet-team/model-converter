@@ -61,7 +61,7 @@ from convert_model import (
     write_terms_files,
 )
 
-DEFAULT_MODEL_NAME = '03_BirdNET+_Geomodel_V3.0.5_Global_14K'
+DEFAULT_MODEL_NAME = '04_BirdNET+_Geomodel_V4.0_Global_17K'
 DEFAULT_CHECKPOINT_FILE = 'checkpoint.pt'
 # The audio model whose classes a geomodel without a class pruning sheet is exported for
 DEFAULT_AUDIO_MODEL = '02_BirdNET+_V3.0_Global_12K'

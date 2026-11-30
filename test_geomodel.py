@@ -22,7 +22,7 @@ The script fails if it finds no converted model to compare.
 
 Usage:
     python test_geomodel.py
-    python test_geomodel.py -e export/03_BirdNET+_Geomodel_V3.0.5_Global_14K --speed-runs 20
+    python test_geomodel.py -e export/04_BirdNET+_Geomodel_V4.0_Global_17K --speed-runs 20
 """
 
 import argparse
@@ -35,10 +35,10 @@ import numpy as np
 import torch
 
 DEFAULT_EXPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                  'export', '03_BirdNET+_Geomodel_V3.0.5_Global_14K')
+                                  'export', '04_BirdNET+_Geomodel_V4.0_Global_17K')
 
 DEFAULT_MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 'models', '03_BirdNET+_Geomodel_V3.0.5_Global_14K')
+                                 'models', '04_BirdNET+_Geomodel_V4.0_Global_17K')
 
 # Largest allowed difference in probability to the TorchScript reference. Measured on
 # 3000 random inputs: FP32 below 0.00004, FP16 0.005, INT8 0.2.

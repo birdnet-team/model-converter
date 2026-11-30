@@ -409,6 +409,27 @@ def find_sidecar_labels(checkpoint_path):
     return None
 
 
+def check_sidecar_labels(checkpoint_path, checkpoint, n_classes):
+    """Exit if the labels.txt next to the checkpoint does not list its outputs in order.
+
+    Each checkpoint in models/ comes with its own labels.txt (BirdNET ID, scientific name,
+    common name; one line per output). When the checkpoint's vocabulary holds the IDs, both
+    must agree row by row.
+    """
+    sidecar = find_sidecar_labels(checkpoint_path)
+    if sidecar is None:
+        return
+    source = read_source_labels(sidecar)
+    if len(source) != n_classes:
+        sys.exit(f'Error: {sidecar} has {len(source)} rows but the model has {n_classes} classes')
+    vocab = (checkpoint.get('species_vocab') or {}).get('idx_to_species')
+    if vocab:
+        for row in range(n_classes):
+            if source['code'][row] != str(vocab[row]):
+                sys.exit(f'Error: {sidecar} does not belong to {checkpoint_path}: row {row} is '
+                         f'{source["code"][row]}, the checkpoint has {vocab[row]}')
+
+
 # ---------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------
@@ -1074,6 +1095,7 @@ def main():
                  f'files this run replaces; copy the checkpoint elsewhere or choose another -o')
     model, checkpoint = module.load_checkpoint(checkpoint_path)
     n_source = model.n_species
+    check_sidecar_labels(checkpoint_path, checkpoint, n_source)
 
     # The sheet in the model directory describes the checkpoint in the model directory
     class_pruning = args.class_pruning

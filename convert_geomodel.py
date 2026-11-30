@@ -592,6 +592,7 @@ def strip_torchscript_debug(path):
             with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_STORED) as dst:
                 for info in entries:
                     dst.writestr(info, src.read(info.filename))
+    shutil.copymode(path, tmp.name)
     shutil.move(tmp.name, path)
 
 

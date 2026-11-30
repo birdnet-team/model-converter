@@ -578,6 +578,23 @@ def export_checkpoint(model, source_checkpoint, label_ids, kept_ixs, output_dir,
     return path
 
 
+def strip_torchscript_debug(path):
+    """Remove the ``*.debug_pkl`` entries of a saved TorchScript file: they map the graph to
+    source lines with absolute paths of this machine and are not needed to load or run it."""
+    import tempfile
+    import zipfile
+
+    with zipfile.ZipFile(path) as src:
+        entries = [i for i in src.infolist() if not i.filename.endswith('.debug_pkl')]
+        if len(entries) == len(src.infolist()):
+            return
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as tmp:
+            with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_STORED) as dst:
+                for info in entries:
+                    dst.writestr(info, src.read(info.filename))
+    shutil.move(tmp.name, path)
+
+
 def export_torchscript(module, model, inputs, results, output_dir, apply_sigmoid):
     """Export a traced, frozen TorchScript module that takes ``[batch, 3]``."""
     path = os.path.join(output_dir, 'torchscript', 'model.pt')
@@ -586,6 +603,7 @@ def export_torchscript(module, model, inputs, results, output_dir, apply_sigmoid
     with torch.no_grad():
         traced = torch.jit.trace(wrapper, torch.from_numpy(inputs[:2]))
     torch.jit.save(torch.jit.freeze(traced), path)
+    strip_torchscript_debug(path)
 
     reloaded = torch.jit.load(path, map_location='cpu')
     with torch.no_grad():
@@ -758,7 +776,12 @@ def export_tf(module, model, inputs, results, output_dir, formats, precisions, b
     they run without the TensorFlow Flex delegate.
     """
     import litert_torch
+    import litert_torch.odml_torch.debuginfo as debuginfo
     import tensorflow as tf
+
+    # The lowering records the source file and line of every operation (absolute paths of
+    # this machine) in the SavedModel; leave them out.
+    debuginfo.build_mlir_file_debuginfo = lambda node: (None, None)
 
     tf_dir = os.path.join(output_dir, 'tf')
     os.makedirs(tf_dir, exist_ok=True)

@@ -237,7 +237,7 @@ The [BirdNET+ Geomodel](https://github.com/birdnet-team/geomodel) predicts which
 `models/04_BirdNET+_Geomodel_V4.0_Global_17K` is the V4.0 geomodel: 17,612 classes from taxonomy v0.5, all with BirdNET IDs, including humans and domestic animals. It is trained on encounter rates (the share of eBird checklists that report a species); the checkpoint carries the score curve that turns rates into scores, a minimum score per class for humans (0.30) and domestic animals (0.215-0.26), and a maximum score per class for domestic animals (0.41-0.50), and every export applies them. A checkpoint whose score curve has per-species anchors (`f0_species`, e.g. a lower anchor rate for non-birds) gets them in every export, and class pruning keeps them in the exported order. By default the export keeps the audio model's classes; `--no-class-pruning` keeps all 17,612.
 
 ```bash
-python convert_geomodel.py                     # default geomodel, all formats, FP32 and FP16
+python convert_geomodel.py                     # default geomodel, all formats, FP32, FP16 and ONNX INT8
 python convert_geomodel.py -f onnx -p fp16     # ONNX FP16 only
 python convert_geomodel.py --batch-size 32     # batch size of the LiteRT, SavedModel and Core ML models
 python test_geomodel.py                        # compare every converted file with TorchScript
@@ -256,24 +256,26 @@ Every model takes one float32 tensor `[batch, 3]` with the columns latitude (deg
 
 ¹ Like every format, a complete model: no sigmoid or other step to add. `--torchscript-logits` returns raw logits instead, as the V3 geomodel releases did.  
 ² Only with `--experimental-mode`.  
-³ Weights stored as int8 (one scale per output channel) and computed in float32: the smallest file (about one byte per parameter), with scores within about 0.2 of FP32. Unlike ONNX Runtime's dynamic quantisation, intermediate values are not rounded to 8 bits.
+³ Weights stored as int8 (one scale per output channel) and computed in float32: the smallest file (about one byte per parameter). Unlike ONNX Runtime's dynamic quantisation, intermediate values are not rounded to 8 bits.
 
 The checkpoint in `checkpoint/` holds the exported classes with weights, model configuration and species vocabulary. It loads with `load_checkpoint` in the model directory's `model.py` and with the geomodel repository's `convert.py` and `predict.py`.
 
-Compared with the V3.0.4 release files, the FP16 models are more accurate, the LiteRT models use built-in operators only (no Flex delegate), LiteRT and the SavedModel have a fixed batch size, Core ML is new, and the INT8 file is ONNX (`model_int8.onnx`); LiteRT INT8 needs `--experimental-mode`.
+Compared with the V3.0.4 release files, the FP16 models are more accurate (V3.0.5 ONNX FP16 differs from PyTorch by at most 0.005, the release file by 0.09; LiteRT FP16 0.004 against 0.06), the LiteRT models use built-in operators only (no Flex delegate), LiteRT and the SavedModel have a fixed batch size, Core ML is new, and the INT8 file is ONNX (`model_int8.onnx`); LiteRT INT8 needs `--experimental-mode`.
 
-Largest difference in output probability to the original PyTorch model, over 3000 random locations and weeks:
+Largest difference in output probability to the original PyTorch model, for the default export of V4.0 (11,655 classes) over 3000 random locations and weeks:
 
 | Model | Max difference | Top class agrees | Size |
 |---|---|---|---|
-| TorchScript, ONNX, LiteRT FP32, TF SavedModel | below 0.00004 | 100% | 15 MB |
-| ONNX FP16 | 0.005 (V3.0.4 release file: 0.09) | 99.9% | 7 MB |
-| LiteRT FP16 | 0.004 (V3.0.4 release file: 0.06) | 99.8% | 7 MB |
-| Core ML FP32 ³ | 0.00001 | 100% | 15 MB |
-| Core ML FP16 ³ | 0.003 | 99.4% | 7 MB |
-| LiteRT INT8 ² | 0.19 | 89% | 4 MB |
+| TorchScript, ONNX, LiteRT FP32 | below 0.00001 | 100% | 30 MB |
+| TF SavedModel | 0.00012 | 100% | 31 MB |
+| ONNX FP16 | 0.003 | 99.9% | 15 MB |
+| LiteRT FP16 | 0.005 | 99.8% | 15 MB |
+| ONNX INT8 | 0.11 | 94% | 8 MB |
+| LiteRT INT8 ² | 0.14 | 93% | 8 MB |
+| Core ML FP32 ⁴ | 0.00001 | 100% | 30 MB |
+| Core ML FP16 ⁴ | 0.003 | 99.4% | 15 MB |
 
-³ On macOS (arm64), over 512 test inputs that include every week and coordinates at round fractions of 180°.
+⁴ Differences measured with V3.0.5 on macOS (arm64), over 512 test inputs that include every week and coordinates at round fractions of 180°.
 
 The converter also checks every file it writes against the PyTorch model and fails if one is out of tolerance. Off macOS it cannot run the Core ML models and only checks their operations; run `test_geomodel.py` on a Mac to compare them.
 
@@ -285,9 +287,9 @@ The export directory gets `labels.csv`, with the same columns as the audio model
 
 A geomodel whose outputs are BirdNET IDs and that has no class pruning sheet is exported for an audio model (`--audio-model`, default `02_BirdNET+_V3.0_Global_12K`): it keeps the outputs that the audio model has a class for. A `geomodel_ids.csv` in the audio model's directory (`birdnet_id`, `also_covers`) lists classes that were trained on a species the taxonomy splits. The default audio model's Marsh Wren class has the id of the Eastern Marsh Wren and there is no class for the Western Marsh Wren, so the exported output for that id is the higher of the two species' scores. The default audio model has 15 such classes covering 23 split species. `--no-class-pruning` exports every species of the geomodel unmerged.
 
-Which outputs are exported comes from a class pruning sheet, as for the audio model. The sheet belongs to one checkpoint: the converter stops if the sheet and the checkpoint's species vocabulary name different classes.
+With a class pruning sheet in the model directory (V3.0.5) or `--class-pruning`, the sheet selects the exported outputs, as for the audio model. The sheet belongs to one checkpoint: the converter stops if the sheet and the checkpoint's species vocabulary name different classes.
 
-The default model's checkpoint is already reduced to its 14,057 selected classes. `labels_pruning_source.xlsx` in the model directory lists all 14,082 classes of the release and why the others were dropped.
+The V3.0.5 checkpoint is already reduced to its 14,057 selected classes; `labels_pruning_source.xlsx` in its model directory lists all 14,082 classes of the release and why the others were dropped.
 
 ### Converting your own geomodel
 

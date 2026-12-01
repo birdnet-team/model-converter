@@ -41,7 +41,7 @@ DEFAULT_MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  'models', '04_BirdNET+_Geomodel_V4.0_Global_17K')
 
 # Largest allowed difference in probability to the TorchScript reference. Measured on
-# 3000 random inputs: FP32 below 0.00004, FP16 0.005, INT8 0.2.
+# 3000 random inputs: FP32 below 0.00001 (SavedModel 0.00012), FP16 0.005, INT8 0.14.
 ATOL = {'fp32': 1e-4, 'fp16': 0.01, 'int8': 0.3,
         # Core ML FP16 stores float16 weights and computes in float32, like ONNX FP16
         # (measured on macOS: 0.0025, top class agrees for 99.4%)

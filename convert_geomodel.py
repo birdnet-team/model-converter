@@ -1226,9 +1226,14 @@ def main():
 
     if 'checkpoint' in formats:
         merged = [str(vocab_names[i]) for i in extra_ixs]
+        merged_rows = [(name,) for name in merged]
+        merged_labels = taxonomy_labels_for_ids(merged, args.taxonomy)
+        if merged_labels is not None:  # same three columns as the rows of the outputs
+            merged_rows = list(zip(merged_labels['birdnet_id'], merged_labels['scientific_name'],
+                                   merged_labels['common_name']))
         path = export_checkpoint(model, checkpoint, None if label_ids is None else list(label_ids) + merged,
                                  kept_ixs + extra_ixs, output_dir,
-                                 None if plain_labels is None else list(plain_labels) + [(name,) for name in merged])
+                                 None if plain_labels is None else list(plain_labels) + merged_rows)
         reloaded, _ = module.load_checkpoint(path)
         with torch.no_grad():
             output = module.ExportWrapper(reloaded).eval()(torch.from_numpy(inputs)).numpy()

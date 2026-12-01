@@ -2,8 +2,8 @@
 Compare the converted BirdNET+ Geomodel files against the TorchScript model.
 
 Every model takes float32 [batch, 3] = latitude (degrees), longitude (degrees), week (1-48)
-and returns one value per class. The TorchScript model is the reference; it returns raw
-logits unless it was exported with --torchscript-sigmoid, and this script applies the
+and returns one value per class. The TorchScript model is the reference; it returns
+probabilities unless it was exported with --torchscript-logits, and this script applies the
 sigmoid itself when it sees values outside [0, 1].
 
 Checked for every file found in the export directory:
@@ -22,7 +22,7 @@ The script fails if it finds no converted model to compare.
 
 Usage:
     python test_geomodel.py
-    python test_geomodel.py -e export/03_BirdNET+_Geomodel_V3.0.5_Global_14K --speed-runs 20
+    python test_geomodel.py -e export/04_BirdNET+_Geomodel_V4.0_Global_17K --speed-runs 20
 """
 
 import argparse
@@ -35,13 +35,13 @@ import numpy as np
 import torch
 
 DEFAULT_EXPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                  'export', '03_BirdNET+_Geomodel_V3.0.5_Global_14K')
+                                  'export', '04_BirdNET+_Geomodel_V4.0_Global_17K')
 
 DEFAULT_MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 'models', '03_BirdNET+_Geomodel_V3.0.5_Global_14K')
+                                 'models', '04_BirdNET+_Geomodel_V4.0_Global_17K')
 
 # Largest allowed difference in probability to the TorchScript reference. Measured on
-# 3000 random inputs: FP32 below 0.00004, FP16 0.005, INT8 0.2.
+# 3000 random inputs: FP32 below 0.00001 (SavedModel 0.00012), FP16 0.005, INT8 0.14.
 ATOL = {'fp32': 1e-4, 'fp16': 0.01, 'int8': 0.3,
         # Core ML FP16 stores float16 weights and computes in float32, like ONNX FP16
         # (measured on macOS: 0.0025, top class agrees for 99.4%)
@@ -273,19 +273,21 @@ def check_labels(export_dir, n_classes):
 def check_checkpoint_labels(export_dir, checkpoint_path):
     """Check the label files against the exported checkpoint's vocabulary; return errors."""
     errors = []
-    vocab = (torch.load(checkpoint_path, map_location='cpu', weights_only=True)
-             .get('species_vocab') or {}).get('idx_to_species')
+    checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=True)
+    vocab = (checkpoint.get('species_vocab') or {}).get('idx_to_species')
     if not vocab:
         return errors
     names = [str(vocab[i]) for i in range(len(vocab))]
+    # A checkpoint with merged outputs lists the species merged into them after the outputs
+    n_outputs = checkpoint.get('n_outputs') or len(names)
 
     def first_column(path):
         with open(path, encoding='utf-8') as f:
             return [line.rstrip('\n').split('\t')[0] for line in f if line.strip()]
 
-    for path in (os.path.join(export_dir, 'labels.txt'),
-                 os.path.join(os.path.dirname(checkpoint_path), 'model_labels.txt')):
-        if os.path.isfile(path) and first_column(path) != names:
+    for path, expected in ((os.path.join(export_dir, 'labels.txt'), names[:n_outputs]),
+                           (os.path.join(os.path.dirname(checkpoint_path), 'model_labels.txt'), names)):
+        if os.path.isfile(path) and first_column(path) != expected:
             errors.append(f'{os.path.relpath(path, export_dir)} does not list the classes of the '
                           f'checkpoint vocabulary in the same order')
     return errors
@@ -382,7 +384,8 @@ def main():
             record(False)
 
     for name, file_name, precision in (('ONNX', 'model.onnx', 'fp32'),
-                                       ('ONNX_fp16', 'model_fp16.onnx', 'fp16')):
+                                       ('ONNX_fp16', 'model_fp16.onnx', 'fp16'),
+                                       ('ONNX_int8', 'model_int8.onnx', 'int8')):
         path = os.path.join(export_dir, 'onnx', file_name)
         if not os.path.isfile(path):
             continue

@@ -48,6 +48,9 @@ SOURCE_LABELS_FILE = 'labels.xlsx'
 # Optional file in the model directory with names that replace taxonomy names in labels.csv
 LABEL_OVERRIDES_FILE = 'label_overrides.csv'
 LABEL_OVERRIDE_KEYS = ('ix', 'birdnet_id')
+# Optional file in the model directory, read by convert_geomodel.py: classes trained on a species
+# that the taxonomy splits, with the BirdNET IDs of the split species the class also covers
+GEOMODEL_IDS_FILE = 'geomodel_ids.csv'
 
 # BirdNET taxonomy used to write labels.csv for kept classes that have a birdnet_id
 DEFAULT_TAXONOMY_FILE = os.path.join(
